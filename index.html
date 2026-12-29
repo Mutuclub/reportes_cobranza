@@ -933,7 +933,7 @@ function calcularRegistro(row, hoy){
   // mensualidades que DEBIERON pagarse a la fecha: una por mes desde el inicio de vigencia
   const mesesTrans = inicio ? mesesEntre(inicio, hoy) : 0;
   // mensualidades efectivamente cubiertas por los pagos registrados
-  const mensPagadas = mensual>0 ? Math.floor(pagadoMens/mensual + 0.001) : 0;
+  const mensPagadas = mensual>0 ? Math.max(0, Math.floor(pagadoMens/mensual + 0.001)) : 0;
   // atraso = mensualidades vencidas que no se han cubierto. Mide la mora real:
   // una póliza con plan corto que lleva meses sin pagar refleja su atraso verdadero.
   const mesesAtrasoEnt = mensual>0 ? Math.max(0, mesesTrans - mensPagadas) : 0;
@@ -1040,7 +1040,7 @@ function indiceDePagos(wb){
       const id = String(r['IDPOLIZA']||'').trim().toUpperCase();
       if(!id) continue;
       const monto = parseNum(r['MONTO DE PAGO'] ?? r['MONTO']);
-      if(!(monto>0)) continue;                       // ignora ajustes en $0
+      if(!monto) continue;                           // ignora $0; los negativos (reembolsos/traspasos) SÍ restan
       const f = parseFecha(r['FECHA PAGO'] ?? r['FECHA']);
       const recibo = campoPago(r, ['RECIBO','NO RECIBO','NO. RECIBO','NUMERO DE RECIBO','NÚMERO DE RECIBO','FOLIO','FOLIO RECIBO']);
       const notas  = campoPago(r, ['NOTAS','NOTA','OBSERVACIONES','OBSERVACION','OBSERVACIÓN','COMENTARIOS','COMENTARIO']);
@@ -1057,9 +1057,10 @@ function indiceDePagos(wb){
       if(!esHistorico) vistos.set(clave, (vistos.get(clave)||0)+1);
 
       if(!idx[id]) idx[id]={suma:0,n:0,ultimo:null,pagos:[]};
-      idx[id].suma+=monto; idx[id].n++;
+      idx[id].suma+=monto;
+      if(monto>0) idx[id].n++;                       // un reembolso/traspaso no cuenta como pago
       idx[id].pagos.push({recibo, fecha:f, monto, notas, cobrador:cobPago, origen:esHistorico?'historico':'operacion'});
-      if(f && (!idx[id].ultimo || f>idx[id].ultimo)) idx[id].ultimo=f;
+      if(monto>0 && f && (!idx[id].ultimo || f>idx[id].ultimo)) idx[id].ultimo=f;
       total++; n++;
     }
     detalle[nombre]=n;
@@ -1076,13 +1077,13 @@ function indiceDesdeColumnas(rows){
     if(!id) continue;
     for(let i=1;i<=20;i++){
       const monto=parseNum(row['Monto de Pago '+String(i).padStart(2,'0')]);
-      if(monto>0){
+      if(monto){
         const f=parseFecha(row['Fecha Pago '+String(i).padStart(2,'0')]);
         const recibo=String(row['Recibo '+String(i).padStart(2,'0')] ?? row['Folio '+String(i).padStart(2,'0')] ?? '').trim();
         if(!idx[id]) idx[id]={suma:0,n:0,ultimo:null,pagos:[]};
-        idx[id].suma+=monto; idx[id].n++;
+        idx[id].suma+=monto; if(monto>0) idx[id].n++;
         idx[id].pagos.push({recibo, fecha:f, monto, notas:''});
-        if(f && (!idx[id].ultimo || f>idx[id].ultimo)) idx[id].ultimo=f;
+        if(monto>0 && f && (!idx[id].ultimo || f>idx[id].ultimo)) idx[id].ultimo=f;
         total++;
       }
     }
@@ -1701,6 +1702,7 @@ function pagosBoxHTML(r){
   });
   const conEnganche = r.engancheCubierto && r.inicial>0;
   const nRegistros = (conEnganche?1:0) + pagos.length;
+  const nAjustes = pagos.filter(p=>p.monto<0).length;   // reembolsos / traspasos
   const saldoCero = r.saldoTotal<=0.5;
   const tieneFavor = r.saldoFavor>0.5;
 
@@ -1720,7 +1722,7 @@ function pagosBoxHTML(r){
       <td>${idx++}</td>
       <td class="pt-recibo">${p.recibo||'—'}</td>
       <td>${fmtFecha(p.fecha)}</td>
-      <td class="pt-monto">${fmtMoney(p.monto)}</td>
+      <td class="pt-monto"${p.monto<0?' style="color:var(--riesgo)"':''}>${p.monto<0?'-'+fmtMoney(-p.monto):fmtMoney(p.monto)}</td>
       <td class="pt-notas">${p.notas?p.notas.replace(/</g,'&lt;'):'—'}</td>
     </tr>`);
   }
@@ -1736,7 +1738,7 @@ function pagosBoxHTML(r){
     <div class="pagos-box">
       <div class="pagos-head">💵 Pagos del Cliente</div>
       <div class="pagos-resumen">
-        <div class="pr"><div class="prl">Pagos registrados</div><div class="prv">${nRegistros}</div></div>
+        <div class="pr"><div class="prl">Pagos registrados</div><div class="prv">${nRegistros-nAjustes}${nAjustes?` <span style="font-size:.75rem;color:var(--riesgo)">+ ${nAjustes} ajuste${nAjustes>1?'s':''}</span>`:''}</div></div>
         <div class="pr"><div class="prl">Total pagado</div><div class="prv">${fmtMoney(r.pagadoTotal)}</div></div>
         ${tieneFavor
           ? `<div class="pr saldofavor"><div class="prl">Saldo a favor</div><div class="prv">+${fmtMoney(r.saldoFavor)}</div></div>`
@@ -2432,7 +2434,7 @@ function ecParseFecha(s){
 }
 function ecFechaValida(d){ return d instanceof Date && !isNaN(d) && d.getFullYear()>=2015 && d.getFullYear()<=2030; }
 function ecFmtFecha(d){ if(!ecFechaValida(d)) return '—'; const dd=String(d.getDate()).padStart(2,'0'),mm=String(d.getMonth()+1).padStart(2,'0'); return dd+'/'+mm+'/'+d.getFullYear(); }
-function ecMoneda(n){ n=(typeof n==='number')?n:parseNum(n); if(n===null||isNaN(n)) n=0; return '$'+(Math.round(n*100)/100).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function ecMoneda(n){ n=(typeof n==='number')?n:parseNum(n); if(n===null||isNaN(n)) n=0; return (n<0?'-$':'$')+(Math.round(Math.abs(n)*100)/100).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function ecAddMonths(date,n){ const d=new Date(date.getTime()); const day=d.getDate(); d.setMonth(d.getMonth()+n); if(d.getDate()<day) d.setDate(0); return d; }
 
 function ecCalcular(p){
@@ -2470,7 +2472,7 @@ function ecCalcular(p){
   const ord = pagos.slice()
     .filter(x=>{ const m=parseNum(x.monto); return m!==null && Math.abs(m)>0.0001; })
     .sort((a,b)=> (a._f||0)-(b._f||0));
-  ord.forEach(x=> tabla.push({recibo:x.recibo, fecha:ecParseFecha(x.fecha), monto:parseNum(x.monto)||0, tipo:'Abono'}));
+  ord.forEach(x=> tabla.push({recibo:x.recibo, fecha:ecParseFecha(x.fecha), monto:parseNum(x.monto)||0, tipo:parseNum(x.monto)<0?'Ajuste / reembolso':'Abono'}));
 
   return {costo, inicial, mensual, totalPagado, saldo, estatus, nMensualidades:nCont, calendario, proximo, tabla, ini, fin};
 }
@@ -2781,6 +2783,7 @@ function rcConstruir(){
     const det=[];
     for(const r of DB){
       for(const p of (r.pagos||[])){
+        if(!(p.monto>0)) continue;                   // reembolsos/traspasos no son cobranza del cobrador
         const f=rcDia(p.fecha);
         if(!rcEnRango(f)) continue;
         const cobrador = rcNormCob(p.cobrador || r.cobrador);
@@ -2805,7 +2808,7 @@ function rcConstruir(){
   if(rcTipo==='efectividad'){
     if(sinHist) avisos.push('Mientras no exista la bitácora de envíos, las tarjetas enviadas se toman del <b>último envío</b> registrado en Access.');
     const det=rcEnviadas().filter(x=>pasaCob(x.cobrador)).map(({r,envio,cobrador})=>{
-      const pagos=(r.pagos||[]).map(p=>({f:rcDia(p.fecha),m:p.monto||0})).filter(p=>p.f && p.f>=envio && p.f<=rcHasta).sort((a,b)=>a.f-b.f);
+      const pagos=(r.pagos||[]).filter(p=>p.monto>0).map(p=>({f:rcDia(p.fecha),m:p.monto||0})).filter(p=>p.f && p.f>=envio && p.f<=rcHasta).sort((a,b)=>a.f-b.f);
       const monto=pagos.reduce((s,p)=>s+p.m,0);
       return {cobrador, poliza:r.poliza, nombre:r.nombre, envio, cobrada:pagos.length?'Sí':'No',
         primerPago:pagos.length?pagos[0].f:null, montoPagado:monto,
